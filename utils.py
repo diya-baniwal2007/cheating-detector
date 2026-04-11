@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from itertools import combinations
+from io import BytesIO
+import os
+import tempfile
 from typing import Iterable
 
 import pandas as pd
@@ -33,20 +36,123 @@ def parse_assignment_blocks(raw_text: str) -> list[dict]:
     return assignments
 
 
-def parse_uploaded_files(uploaded_files: Iterable) -> list[dict]:
+SUPPORTED_UPLOAD_TYPES = ["txt", "pdf", "docx", "doc", "csv", "md", "rtf", "pptx", "xlsx"]
+
+
+def _extract_pdf_text(file_bytes: bytes) -> str:
+    try:
+        from PyPDF2 import PdfReader
+    except ImportError:
+        return ""
+
+    reader = PdfReader(BytesIO(file_bytes))
+    pages = []
+    for page in reader.pages:
+        pages.append(page.extract_text() or "")
+    return "\n".join(pages).strip()
+
+
+def _extract_docx_text(file_bytes: bytes) -> str:
+    try:
+        from docx import Document
+    except ImportError:
+        return ""
+
+    document = Document(BytesIO(file_bytes))
+    paragraphs = [paragraph.text.strip() for paragraph in document.paragraphs if paragraph.text.strip()]
+    return "\n".join(paragraphs).strip()
+
+
+def _extract_doc_text(file_bytes: bytes) -> str:
+    try:
+        import textract
+    except ImportError:
+        return ""
+
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".doc") as temp_file:
+            temp_file.write(file_bytes)
+            temp_path = temp_file.name
+        extracted = textract.process(temp_path)
+    except Exception:
+        return ""
+    finally:
+        if "temp_path" in locals() and os.path.exists(temp_path):
+            os.remove(temp_path)
+
+    if isinstance(extracted, bytes):
+        return extracted.decode("utf-8", errors="ignore").strip()
+    return str(extracted).strip()
+
+
+def _extract_pptx_text(file_bytes: bytes) -> str:
+    try:
+        from pptx import Presentation
+    except ImportError:
+        return ""
+
+    presentation = Presentation(BytesIO(file_bytes))
+    segments = []
+    for slide in presentation.slides:
+        for shape in slide.shapes:
+            if hasattr(shape, "text") and shape.text:
+                segments.append(shape.text.strip())
+    return "\n".join(segment for segment in segments if segment).strip()
+
+
+def _extract_xlsx_text(file_bytes: bytes) -> str:
+    try:
+        workbook = pd.read_excel(BytesIO(file_bytes), sheet_name=None)
+    except Exception:
+        return ""
+
+    sheet_text = []
+    for sheet_name, frame in workbook.items():
+        filled = frame.fillna("").astype(str)
+        values = []
+        for row in filled.values.tolist():
+            row_text = " ".join(cell.strip() for cell in row if cell and cell.strip())
+            if row_text:
+                values.append(row_text)
+        if values:
+            sheet_text.append(f"{sheet_name}\n" + "\n".join(values))
+    return "\n\n".join(sheet_text).strip()
+
+
+def extract_uploaded_text(file_name: str, file_bytes: bytes) -> str:
+    suffix = file_name.rsplit(".", 1)[-1].lower() if "." in file_name else ""
+
+    if suffix in {"txt", "md", "csv", "rtf"}:
+        return file_bytes.decode("utf-8", errors="ignore").strip()
+    if suffix == "pdf":
+        return _extract_pdf_text(file_bytes)
+    if suffix == "docx":
+        return _extract_docx_text(file_bytes)
+    if suffix == "doc":
+        return _extract_doc_text(file_bytes)
+    if suffix == "pptx":
+        return _extract_pptx_text(file_bytes)
+    if suffix == "xlsx":
+        return _extract_xlsx_text(file_bytes)
+
+    return ""
+
+
+def parse_uploaded_files(uploaded_files: Iterable) -> tuple[list[dict], list[str]]:
     assignments: list[dict] = []
+    skipped_files: list[str] = []
 
     for index, uploaded_file in enumerate(uploaded_files or [], start=1):
         content = uploaded_file.read()
-        if isinstance(content, bytes):
-            text = content.decode("utf-8", errors="ignore")
-        else:
-            text = str(content)
-
+        file_bytes = content if isinstance(content, bytes) else str(content).encode("utf-8", errors="ignore")
+        text = extract_uploaded_text(uploaded_file.name, file_bytes)
         label = uploaded_file.name.rsplit(".", 1)[0] or f"File {index}"
-        assignments.append({"id": f"file-{index}", "label": label, "text": text})
+        if text:
+            assignments.append({"id": f"file-{index}", "label": label, "text": text})
+        else:
+            skipped_files.append(uploaded_file.name)
 
-    return assignments
+    return assignments, skipped_files
 
 
 def deduplicate_assignments(assignments: list[dict]) -> list[dict]:

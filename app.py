@@ -22,6 +22,7 @@ from utils import (
     parse_assignment_blocks,
     parse_uploaded_files,
     risk_color,
+    SUPPORTED_UPLOAD_TYPES,
 )
 
 
@@ -159,7 +160,12 @@ with left_col:
 
 with right_col:
     st.subheader("File Upload")
-    uploaded_files = st.file_uploader("Upload one or more `.txt` submissions", type=["txt"], accept_multiple_files=True)
+    uploaded_files = st.file_uploader(
+        "Upload submissions",
+        type=SUPPORTED_UPLOAD_TYPES,
+        accept_multiple_files=True,
+        help="Supported formats: TXT, PDF, DOCX, DOC, PPTX, XLSX, CSV, MD, and RTF.",
+    )
     st.markdown(
         """
         <div class="info-card">
@@ -174,7 +180,7 @@ with right_col:
     )
 
 assignments_from_text = parse_assignment_blocks(input_text)
-assignments_from_files = parse_uploaded_files(uploaded_files)
+assignments_from_files, skipped_files = parse_uploaded_files(uploaded_files)
 all_assignments = deduplicate_assignments(assignments_from_text + assignments_from_files)
 assignments_payload = tuple({"id": item["id"], "label": item["label"], "text": item["text"]} for item in all_assignments)
 
@@ -198,6 +204,8 @@ metric_columns[2].markdown(f"<div class='metric-card'><strong>High-risk pairs</s
 metric_columns[3].markdown(f"<div class='metric-card'><strong>Peak risk score</strong><br/><span style='font-size:1.65rem;'>{max_risk:.1f}%</span></div>", unsafe_allow_html=True)
 
 empty_entries = [item for item in analysis_results["processed"] if item["is_empty"]]
+if skipped_files:
+    st.warning("These uploaded files could not be parsed into readable text and were skipped: " + ", ".join(skipped_files))
 if empty_entries:
     st.warning("Some submissions were empty after cleaning and were excluded from analysis: " + ", ".join(item["label"] for item in empty_entries))
 

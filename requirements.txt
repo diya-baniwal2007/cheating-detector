@@ -5,3 +5,7 @@ scikit-learn
 nltk
 matplotlib
 seaborn
+PyPDF2
+python-docx
+python-pptx
+openpyxl
